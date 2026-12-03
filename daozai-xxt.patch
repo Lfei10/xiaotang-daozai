@@ -1,0 +1,276 @@
+diff --git a/src/messenger.rs b/src/messenger.rs
+--- a/src/messenger.rs
++++ b/src/messenger.rs
+@@ -15,7 +15,7 @@
+ pub use windows::{Runtime,ToastAccounts,TaskbarEvent};
+ 
+ #[derive(Clone,Copy,Debug,PartialEq,Eq,Hash)]
+-pub enum Messenger {Wechat,Qq,WeCom,Feishu,DingTalk}
++pub enum Messenger {Wechat,Qq,WeCom,Feishu,DingTalk,Xxt}
+ 
+ #[derive(Clone,Copy,Debug,PartialEq,Eq)]
+ pub enum Capture {Taskbar,SystemToast}
+@@ -80,10 +80,22 @@
+     #[cfg(windows)] native:&desktop::DINGTALK,
+ };
+ 
++/// 学习通（超星）PC 客户端是 Electron 应用，主窗口类名与飞书相同，
++/// 靠窗口标题「学习通」区分主窗口和「图片查看」等同进程窗口。
++/// 安装目录可自定义（用户可能装在任意盘符），因此只按进程名和 exe 公司名「chaoxing」认，
++/// 不走固定路径表。通知标识取自客户端注册的 AppUserModelID，用于避免同一条消息被读两遍。
++const XXT:Adapter=Adapter{
++    client:Messenger::Xxt,name:"学习通",capture:Capture::Taskbar,notification_id:"electron.app.学习通",
++    aliases:&[],display_names:&["学习通","Chaoxing","XueXiTong"],process_names:&["cxstudy.exe"],publishers:&["chaoxing"],
++    keep_unidentified:true,dismiss_unread:true,icon_scale:1.0,collapsed_icon_scale:0.85,
++    enabled:|settings|settings.xxt_notifications,tray_enabled:|_|true,paint_icon:xxt_icon,
++    #[cfg(windows)] native:&desktop::XXT,
++};
++
+ impl Messenger {
+-    pub const ALL:[Self;5]=[Self::Wechat,Self::Qq,Self::WeCom,Self::Feishu,Self::DingTalk];
++    pub const ALL:[Self;6]=[Self::Wechat,Self::Qq,Self::WeCom,Self::Feishu,Self::DingTalk,Self::Xxt];
+     pub const OFFICE:[Self;3]=[Self::WeCom,Self::Feishu,Self::DingTalk];
+-    pub fn adapter(self)->&'static Adapter{match self{Self::Wechat=>&WECHAT,Self::Qq=>&QQ,Self::WeCom=>&WECOM,Self::Feishu=>&FEISHU,Self::DingTalk=>&DINGTALK}}
++    pub fn adapter(self)->&'static Adapter{match self{Self::Wechat=>&WECHAT,Self::Qq=>&QQ,Self::WeCom=>&WECOM,Self::Feishu=>&FEISHU,Self::DingTalk=>&DINGTALK,Self::Xxt=>&XXT}}
+     pub fn name(self)->&'static str{self.adapter().name}
+     pub fn from_notification_id(id:&str)->Option<Self>{
+         Self::ALL.into_iter().find(|client|{
+@@ -199,6 +211,17 @@
+     if let Ok(egui::load::TexturePoll::Ready{texture})=icon.load_for_size(c.ui.ctx(),rect.size()){
+         c.painter.image(texture.id,rect,egui::Rect::from_min_max(egui::Pos2::ZERO,egui::pos2(1.0,1.0)),egui::Color32::WHITE);
+     }
++}
++
++/// 学习通没有可用的品牌图标素材，这里用品牌蓝底 + 白色翻开的书作为识别标记；
++/// 换成官方图标时，把图形替换为 assets 里的图片即可，调用处不用改。
++fn xxt_icon(c:&Card,x:f32,y:f32){
++    use egui::Color32;
++    let back=Color32::from_rgb(58,124,255);let paper=Color32::from_rgb(250,251,255);let seam=Color32::from_rgb(58,124,255);
++    c.fill(x-9.,y-9.,18.,18.,5.,back);
++    c.poly(&[(x-6.4,y-3.2),(x-0.9,y-4.6),(x-0.9,y+4.4),(x-6.4,y+4.9)],paper);
++    c.poly(&[(x+0.9,y-4.6),(x+6.4,y-3.2),(x+6.4,y+4.9),(x+0.9,y+4.4)],paper);
++    c.fill(x-0.7,y-4.2,1.4,8.9,0.5,seam);
+ }
+ 
+ #[cfg(test)]
+diff --git a/src/messenger/desktop.rs b/src/messenger/desktop.rs
+--- a/src/messenger/desktop.rs
++++ b/src/messenger/desktop.rs
+@@ -15,6 +15,10 @@
+     paths:||paths(Messenger::DingTalk),main_frame:|class,style,extended|main_frame(Messenger::DingTalk,class,style,extended),
+     accounts:None,ready,strict_window:true,open,taskbar:Some(|ctx|start(Messenger::DingTalk,ctx)),
+ };
++pub(crate) const XXT:NativeAdapter=NativeAdapter{
++    paths:||paths(Messenger::Xxt),main_frame:|class,style,extended|main_frame(Messenger::Xxt,class,style,extended),
++    accounts:None,ready,strict_window:true,open,taskbar:Some(|ctx|start(Messenger::Xxt,ctx)),
++};
+ fn paths(client:Messenger)->Vec<String>{client.adapter().process_names.iter().map(|name|format!("*{}",name.to_ascii_lowercase())).collect()}
+ fn start(client:Messenger,ctx:eframe::egui::Context)->Result<Box<dyn TaskbarSource>,String>{
+     Ok(Box::new(crate::wechat::Listener::for_client(client,ctx)?))
+@@ -25,6 +29,7 @@
+         Messenger::WeCom=>class=="WeWorkWindow",
+         Messenger::Feishu=>class=="Chrome_WidgetWin_1" && frame_style(class,style,extended),
+         Messenger::DingTalk=>(class=="StandardFrame_DingTalk" || class.starts_with("Qt") && class.ends_with("QWindowIcon")) && frame_style(class,style,extended),
++        Messenger::Xxt=>xxt_frame(class,style,extended),
+         _=>false,
+     }
+ }
+@@ -39,6 +44,7 @@
+             && has_preferred_dingtalk_qt(pid,!IsWindowVisible(window).as_bool()){return false;}
+     }
+     if client==Messenger::Feishu && !feishu_title(&window_title(window)) && feishu_main_frame(window_pid(window)).is_some(){return false;}
++    if client==Messenger::Xxt && !xxt_title(&window_title(window)) && xxt_main_frame(window_pid(window)).is_some(){return false;}
+     window_sized(window)
+ }
+ /// 最小化时按恢复尺寸检查，排除任何状态下不足 300×300 的小弹窗。
+@@ -149,6 +155,35 @@
+     if !feishu_frame(window) || feishu_title(&window_title(window)){return None;}
+     feishu_main_frame(window_pid(window))
+ }
++/// 学习通同样是 Electron：主窗口类名 `Chrome_WidgetWin_1`，标题固定为「学习通」。
++/// 同进程的「图片查看」等窗口类名、样式与主窗口一致，只有标题会变，所以必须靠标题认主窗口。
++const XXT_FRAME:&str="Chrome_WidgetWin_1";
++const XXT_TITLES:[&str;3]=["学习通","Chaoxing","XueXiTong"];
++fn xxt_title(title:&str)->bool{XXT_TITLES.iter().any(|name|name.eq_ignore_ascii_case(title.trim()))}
++fn xxt_frame(class:&str,style:u32,extended:u32)->bool{class==XXT_FRAME && frame_style(class,style,extended)}
++unsafe fn xxt_window(window:HWND)->bool{
++    let class=class_name(window);
++    xxt_frame(&class,GetWindowLongW(window,GWL_STYLE)as u32,GetWindowLongW(window,GWL_EXSTYLE)as u32)
++        && GetWindow(window,GW_OWNER).is_err()
++}
++/// 同进程里唯一一个以应用名为标题的学习通主窗口；没有或不止一个时不猜。
++unsafe fn xxt_main_frame(pid:u32)->Option<HWND>{
++    struct Search{pid:u32,found:Vec<HWND>}
++    unsafe extern "system" fn visit(window:HWND,data:LPARAM)->BOOL{
++        let search=&mut *(data.0 as *mut Search);
++        if window_pid(window)==search.pid && xxt_window(window) && xxt_title(&window_title(window))
++            && window_sized(window){search.found.push(window);}
++        true.into()
++    }
++    let mut search=Search{pid,found:Vec::new()};
++    let _=EnumWindows(Some(visit),LPARAM((&mut search as *mut Search)as isize));
++    match search.found.as_slice(){[one]=>Some(*one),_=>None}
++}
++/// 「图片查看」等非主窗口闪动时归到同进程的主窗口，不会串到其他实例。
++unsafe fn xxt_owner(window:HWND)->Option<HWND>{
++    if !xxt_window(window) || xxt_title(&window_title(window)){return None;}
++    xxt_main_frame(window_pid(window))
++}
+ fn candidates(client:Messenger,pid:u32)->Option<Vec<Target>>{unsafe{
+     let process=Owned::new(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,false,pid).ok()?);
+     struct Search{client:Messenger,pid:u32,windows:Vec<Unread>}
+@@ -177,6 +212,7 @@
+     if !pid_matches(source_pid,paths){return None;}
+     let mut root=GetAncestor(window,GA_ROOTOWNER);
+     if client==Messenger::Feishu {if let Some(main)=feishu_owner(root){root=main;}}
++    if client==Messenger::Xxt {if let Some(main)=xxt_owner(root){root=main;}}
+     let pid=window_pid(root);
+     if pid!=source_pid && !pid_matches(pid,paths){return Some(None);}
+     let Some(accounts)=candidates(client,pid)else{return Some(None);};
+@@ -225,6 +261,7 @@
+     let replacement=HWND(one.unread.window as *mut _);
+     let trusted=match target.unread.source{
+         Messenger::Feishu=>feishu_title(&window_title(replacement)),
++        Messenger::Xxt=>xxt_title(&window_title(replacement)),
+         Messenger::DingTalk=>class_name(replacement)==DINGTALK_FRAME
+             || dingtalk_frameless_main_style(GetWindowLongW(replacement,GWL_STYLE) as u32),
+         Messenger::WeCom=>true,
+@@ -537,6 +574,27 @@
+         for window in [chat,small,main]{DestroyWindow(window).unwrap();}
+     }}
+     #[test]
++    fn xxt_main_frame_needs_the_electron_frame_and_the_app_title(){unsafe{
++        let frame=WS_OVERLAPPEDWINDOW.0;
++        assert!(main_frame(Messenger::Xxt,"Chrome_WidgetWin_1",frame,0x100));
++        assert!(!main_frame(Messenger::Xxt,"Chrome_WidgetWin_1",WS_POPUP.0,0),"弹出窗口不是主窗口");
++        assert!(!main_frame(Messenger::Xxt,"Chrome_WidgetWin_1",frame,WS_EX_TOOLWINDOW.0));
++        assert!(!main_frame(Messenger::Xxt,"Chrome_WidgetWin_0",frame,0),"Chrome_WidgetWin_0 是消息窗，不能当主窗口");
++        assert!(xxt_title("学习通") && xxt_title(" 学习通 "));
++        assert!(!xxt_title("图片查看") && !xxt_title("作业详情"),"同进程的看图、文档窗口标题随内容变化");
++    }}
++    /// 本机实测：学习通客户端运行时执行 `cargo test live_xxt -- --ignored`，确认只认主窗口。
++    #[test]
++    #[ignore="需要本机学习通客户端正在运行"]
++    fn live_xxt_main_window_is_recognized(){unsafe{
++        let pids=client_processes(Messenger::Xxt).expect("应找到学习通进程");
++        let accounts:Vec<_>=pids.into_iter().filter_map(|pid|candidates(Messenger::Xxt,pid)).flatten().collect();
++        let [target]=accounts.as_slice() else{panic!("应只有一个学习通主窗口，实际 {} 个",accounts.len())};
++        let window=HWND(target.unread.window as *mut _);
++        eprintln!("主窗口 {:#x} 标题 {:?}",window.0 as usize,window_title(window));
++        assert!(xxt_title(&window_title(window)),"识别到的窗口标题应为应用名");
++    }}
++    #[test]
+     fn hidden_helpers_are_never_shown(){unsafe{
+         let paths=[normalized(&std::env::current_exe().unwrap().to_string_lossy())];
+         let window=CreateWindowExW(WS_EX_TOOLWINDOW,w!("STATIC"),w!(""),WS_POPUP,-10000,-10000,400,500,None,None,None,None).unwrap();
+diff --git a/src/messenger/windows.rs b/src/messenger/windows.rs
+--- a/src/messenger/windows.rs
++++ b/src/messenger/windows.rs
+@@ -127,7 +127,8 @@
+ 
+ unsafe fn main_pid_at_window(hwnd:HWND,source:Messenger,paths:&[String])->Option<u32>{
+     if IsIconic(hwnd).as_bool() || !visible_main_frame(hwnd,source) || !matches(hwnd,paths){return None;}
+-    if Messenger::OFFICE.contains(&source) && !super::desktop::main_window(hwnd,source){return None;}
++    // 学习通另建「图片查看」等同类名窗口，判定「正在看这个客户端」时同样要求是主窗口。
++    if (Messenger::OFFICE.contains(&source) || source==Messenger::Xxt) && !super::desktop::main_window(hwnd,source){return None;}
+     let pid=window_pid(hwnd);
+     Some(if source==Messenger::Wechat{crate::wechat::account_pid(pid,paths)}else{pid})
+ }
+diff --git a/src/model.rs b/src/model.rs
+--- a/src/model.rs
++++ b/src/model.rs
+@@ -379,6 +379,8 @@
+     pub wecom_notifications:bool,
+     pub feishu_notifications:bool,
+     pub dingtalk_notifications:bool,
++    /// 学习通（超星）PC 客户端的新消息提醒，和微信一样根据任务栏闪动判断。
++    pub xxt_notifications:bool,
+     /// 微信缩在托盘时，点提醒可唤起微信（默认关闭）。
+     pub wechat_tray_open:bool,
+     pub wechat_wake_method: WechatWakeMethod,
+@@ -443,7 +445,7 @@
+ 
+ impl Default for Settings {
+     fn default() -> Self {
+-        Self { display_id: String::new(), language: Language::default(), auto_update: false, skin: Skin::Classic, island_shape: IslandShape::Notch, glass_blur: true, island_size: 100, island_offset: 0, oled_shift: false, dock: Dock::Top, settings_theme: Default::default(), pet: true, minimal: false, browser_minimal: false, avoid_browsers: true, avoid_apps: Vec::new(), visible_pages: [true,true,true,true,true,true,true,true,true,false,true], hidden_settings_pages: [false; 11], page_order: [0,1,2,3,4,5,6,7,8,9,10], plugin_page_order: Vec::new(), show_page_shortcuts: true, hide_page_arrows: false, show_clock: true, resident_date: ResidentDate::Off, show_battery: true, show_weather: true, show_performance: true, performance_bar: Default::default(), performance_metrics: 7, performance_temperature: false, performance_metric_order: Vec::new(), performance_view: Default::default(), clock_12h: false, clock_period: 0, clock_seconds: false, resident_order: Vec::new(), system_hud: true, input_language_hud: true, bluetooth_notifications: true, show_bluetooth:true, bluetooth_pinned:Vec::new(), bluetooth_resident_style:0, bluetooth_resident_custom:false, bluetooth_battery_notifications:true, read_notifications:false, wechat_notifications:false, wecom_notifications:false, feishu_notifications:false, dingtalk_notifications:false, wechat_tray_open:false, wechat_wake_method:Default::default(), wechat_wake_shortcut:String::new(), qq_only:false, notification_preview:false, notifications: true, system_notify: true, sound: false, lyrics_enabled:true, island_lyrics:false, island_lyric_style:true, expanded_lyric_style:true, lyric_delay_ms:-350, hide_fullscreen: true, exclude_from_capture: false, avoid_top_bar: true, top_bar_on_top: false, focus_minutes: 25, rest_minutes: 5, water_minutes: 45, serving_ml: 250, water_start: 9, water_end: 22, sit_remind: true, sit_minutes: 60, lunch_rest: true, lunch_start: 720, lunch_end: 810, mail_enabled: true, mail_sync_operations:false, mail_code_only_notifications: false, mail_code: true, mail_code_popup: false, mail_code_hide_seconds:60, mail_interval: 120, mail_ics: 15, ignored_mail_events: Vec::new(), calendar_prompt: true, calendar_auto_sync: true, clipboard_history: true, weather_city: String::new(), weather_position: None, weather_saved: Vec::new(), render_compat: false, render_compat_reason: String::new() }
++        Self { display_id: String::new(), language: Language::default(), auto_update: false, skin: Skin::Classic, island_shape: IslandShape::Notch, glass_blur: true, island_size: 100, island_offset: 0, oled_shift: false, dock: Dock::Top, settings_theme: Default::default(), pet: true, minimal: false, browser_minimal: false, avoid_browsers: true, avoid_apps: Vec::new(), visible_pages: [true,true,true,true,true,true,true,true,true,false,true], hidden_settings_pages: [false; 11], page_order: [0,1,2,3,4,5,6,7,8,9,10], plugin_page_order: Vec::new(), show_page_shortcuts: true, hide_page_arrows: false, show_clock: true, resident_date: ResidentDate::Off, show_battery: true, show_weather: true, show_performance: true, performance_bar: Default::default(), performance_metrics: 7, performance_temperature: false, performance_metric_order: Vec::new(), performance_view: Default::default(), clock_12h: false, clock_period: 0, clock_seconds: false, resident_order: Vec::new(), system_hud: true, input_language_hud: true, bluetooth_notifications: true, show_bluetooth:true, bluetooth_pinned:Vec::new(), bluetooth_resident_style:0, bluetooth_resident_custom:false, bluetooth_battery_notifications:true, read_notifications:false, wechat_notifications:false, wecom_notifications:false, feishu_notifications:false, dingtalk_notifications:false, xxt_notifications:false, wechat_tray_open:false, wechat_wake_method:Default::default(), wechat_wake_shortcut:String::new(), qq_only:false, notification_preview:false, notifications: true, system_notify: true, sound: false, lyrics_enabled:true, island_lyrics:false, island_lyric_style:true, expanded_lyric_style:true, lyric_delay_ms:-350, hide_fullscreen: true, exclude_from_capture: false, avoid_top_bar: true, top_bar_on_top: false, focus_minutes: 25, rest_minutes: 5, water_minutes: 45, serving_ml: 250, water_start: 9, water_end: 22, sit_remind: true, sit_minutes: 60, lunch_rest: true, lunch_start: 720, lunch_end: 810, mail_enabled: true, mail_sync_operations:false, mail_code_only_notifications: false, mail_code: true, mail_code_popup: false, mail_code_hide_seconds:60, mail_interval: 120, mail_ics: 15, ignored_mail_events: Vec::new(), calendar_prompt: true, calendar_auto_sync: true, clipboard_history: true, weather_city: String::new(), weather_position: None, weather_saved: Vec::new(), render_compat: false, render_compat_reason: String::new() }
+     }
+ }
+ 
+@@ -569,6 +571,7 @@
+                 "wecom_notifications" => s.wecom_notifications=v=="1",
+                 "feishu_notifications" => s.feishu_notifications=v=="1",
+                 "dingtalk_notifications" => s.dingtalk_notifications=v=="1",
++                "xxt_notifications" => s.xxt_notifications=v=="1",
+                 "wechat_tray_open" => s.wechat_tray_open=v=="1",
+                 "wechat_wake_method" => s.wechat_wake_method = WechatWakeMethod::parse(&v),
+                 "wechat_wake_shortcut" => s.wechat_wake_shortcut = v,
+@@ -688,6 +691,7 @@
+                 ("wecom_notifications".into(),(self.wecom_notifications as u8).to_string()),
+                 ("feishu_notifications".into(),(self.feishu_notifications as u8).to_string()),
+                 ("dingtalk_notifications".into(),(self.dingtalk_notifications as u8).to_string()),
++                ("xxt_notifications".into(),(self.xxt_notifications as u8).to_string()),
+                 ("wechat_tray_open".into(),(self.wechat_tray_open as u8).to_string()),
+                 ("wechat_wake_method".into(),self.wechat_wake_method.key().into()),
+                 ("wechat_wake_shortcut".into(),self.wechat_wake_shortcut.chars().filter(|c| !c.is_control()).collect()),
+diff --git a/src/extras.rs b/src/extras.rs
+--- a/src/extras.rs
++++ b/src/extras.rs
+@@ -2950,10 +2950,12 @@
+                                 setting_row(ui,crate::tr!("企业微信", "WeCom"),"",&mut self.settings.wecom_notifications);
+                                 setting_row(ui,crate::tr!("飞书", "Feishu"),"",&mut self.settings.feishu_notifications);
+                                 setting_row(ui,crate::tr!("钉钉", "DingTalk"),"",&mut self.settings.dingtalk_notifications);
+-                                settings_hint(ui,crate::tr!("企业微信、飞书、钉钉需在客户端开启任务栏闪动；点击提醒打开对应窗口。", "Enable taskbar flashing in WeCom, Feishu, or DingTalk. Click an alert to open its window."));
++                                setting_row(ui,crate::tr!("学习通", "XueXiTong"),"",&mut self.settings.xxt_notifications);
++                                settings_hint(ui,crate::tr!("企业微信、飞书、钉钉需在客户端开启任务栏闪动；学习通需保持客户端运行。点击提醒打开对应窗口。", "Enable taskbar flashing in WeCom, Feishu, or DingTalk; keep the XueXiTong client running. Click an alert to open its window."));
+                                 for client in crate::messenger::Messenger::OFFICE {
+                                     if client.enabled(&self.settings) && !self.messenger_status(client).is_empty(){settings_hint(ui,&self.messenger_status(client));}
+                                 }
++                                if crate::app::Messenger::Xxt.enabled(&self.settings) && !self.messenger_status(crate::app::Messenger::Xxt).is_empty(){settings_hint(ui,&self.messenger_status(crate::app::Messenger::Xxt));}
+                                 ui.separator();
+                                 ui.horizontal(|ui|{
+                                     ui.vertical(|ui|{
+diff --git a/src/diagnostics_tool.rs b/src/diagnostics_tool.rs
+--- a/src/diagnostics_tool.rs
++++ b/src/diagnostics_tool.rs
+@@ -195,6 +195,7 @@
+                 | "wecom_notifications"
+                 | "feishu_notifications"
+                 | "dingtalk_notifications"
++                | "xxt_notifications"
+                 | "read_notifications"
+                 | "qq_only"
+                 | "lyrics_enabled"
+diff --git a/src/messenger/ui_tests.rs b/src/messenger/ui_tests.rs
+--- a/src/messenger/ui_tests.rs
++++ b/src/messenger/ui_tests.rs
+@@ -4,6 +4,7 @@
+ fn enable(app:&mut App){
+     app.settings.wechat_notifications=true;app.settings.read_notifications=true;
+     app.settings.wecom_notifications=true;app.settings.feishu_notifications=true;app.settings.dingtalk_notifications=true;
++    app.settings.xxt_notifications=true;
+ }
+ #[test]
+ fn qq_open_regression_foreground_switch_keeps_unrelated_reminders(){
+@@ -199,7 +200,7 @@
+     assert_eq!(h.app.pending_messengers.len(),2,"不同客户端即使进程号相同也必须隔离");
+ }
+ #[test]
+-fn five_client_icons_fit_collapsed_and_expand_to_their_own_click_targets(){
++fn six_client_icons_fit_collapsed_and_expand_to_their_own_click_targets(){
+     let _guard=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();enable(&mut h.app);
+     for source in Messenger::ALL{
+         let unread=Unread{source,pid:100+source as u32,window:11+source as isize};
+@@ -209,10 +210,10 @@
+     h.app.alerts.clear();h.app.notice=None;h.app.notification_bell_until=0.0;
+     for _ in 0..90{h.frame(vec![]);}
+     let compact=h.ctx.read_response(egui::Id::new(("card",true,"messenger-stack"))).unwrap();
+-    assert!(compact.rect.width()>90.0,"五个来源不能仍只给两个图标留宽度");
++    assert!(compact.rect.width()>90.0,"六个来源不能仍只给两个图标留宽度");
+     let left=h.hit.center().x-h.app.w.pos/2.0;
+     assert!(((left+compact.rect.right())/2.0-WIN_W/2.0).abs()<0.1,
+-        "主岛与五个常驻未读合并后的中心应对齐停靠点，实际偏移 {}",(left+compact.rect.right())/2.0-WIN_W/2.0);
++        "主岛与六个常驻未读合并后的中心应对齐停靠点，实际偏移 {}",(left+compact.rect.right())/2.0-WIN_W/2.0);
+     h.quota_accounts(20);
+     for _ in 0..90{h.frame(vec![]);}
+     let stack=h.ctx.read_response(egui::Id::new(("card",true,"messenger-stack"))).unwrap().rect;
