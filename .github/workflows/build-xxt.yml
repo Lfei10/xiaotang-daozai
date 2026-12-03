@@ -1,0 +1,40 @@
+name: 构建学习通版本
+
+on:
+  push:
+    paths:
+      - "daozai-xxt.patch"
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 应用学习通补丁
+        shell: pwsh
+        run: |
+          git -c core.autocrlf=false apply --verbose daozai-xxt.patch
+          git diff --stat
+
+      - name: 安装 Rust
+        run: rustup toolchain install stable --profile minimal
+
+      - name: 编译
+        run: cargo +stable build --locked --release --features sdk-js,sdk-material --bin daozai --bin daozai-codex-adapter --target x86_64-pc-windows-msvc
+
+      - name: 打包
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          Copy-Item target/x86_64-pc-windows-msvc/release/daozai.exe out/
+          Copy-Item target/x86_64-pc-windows-msvc/release/daozai-codex-adapter.exe out/
+          Compress-Archive -Path out/* -DestinationPath daozai-xxt.zip -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: daozai-xxt
+          path: daozai-xxt.zip
+          retention-days: 7
