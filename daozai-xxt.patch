@@ -216,7 +216,15 @@ diff --git a/src/model.rs b/src/model.rs
 diff --git a/src/extras.rs b/src/extras.rs
 --- a/src/extras.rs
 +++ b/src/extras.rs
-@@ -2950,10 +2950,12 @@
+@@ -97,6 +97,7 @@
+         WeCom=>crate::tr!("企业微信", "WeCom"),
+         Feishu=>crate::tr!("飞书", "Feishu"),
+         DingTalk=>crate::tr!("钉钉", "DingTalk"),
++        Xxt=>crate::tr!("学习通", "XueXiTong"),
+     }
+ }
+ 
+@@ -2950,10 +2951,12 @@
                                  setting_row(ui,crate::tr!("企业微信", "WeCom"),"",&mut self.settings.wecom_notifications);
                                  setting_row(ui,crate::tr!("飞书", "Feishu"),"",&mut self.settings.feishu_notifications);
                                  setting_row(ui,crate::tr!("钉钉", "DingTalk"),"",&mut self.settings.dingtalk_notifications);
